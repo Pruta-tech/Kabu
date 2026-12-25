@@ -1,0 +1,153 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function uid() { return request.auth.uid; }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function isAdmin() { return signedIn() && me().admin == true; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+    // ---------- public profiles ----------
+    match /users/{userId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && userId == uid()
+        && request.resource.data.admin == false
+        && request.resource.data.drvStatus == 'none'
+        && request.resource.data.ratingSum == 0
+        && request.resource.data.ratingCount == 0
+        && request.resource.data.get('banned', false) == false
+        && request.resource.data.online == false;
+      allow update: if signedIn() && (
+        // the owner edits their own profile (cannot grant admin, ratings or approval)
+        (userId == uid()
+          && request.resource.data.admin == resource.data.admin
+          && request.resource.data.ratingSum == resource.data.ratingSum
+          && request.resource.data.ratingCount == resource.data.ratingCount
+          && request.resource.data.get('banned', false) == resource.data.get('banned', false)
+          && (request.resource.data.drvStatus == resource.data.drvStatus
+              || (request.resource.data.drvStatus == 'pending' && resource.data.drvStatus in ['none', 'rejected']))
+          && (request.resource.data.online == false || request.resource.data.drvStatus == 'approved'))
+        // someone else leaves a rating (exactly one rating of 1 to 5)
+        || (userId != uid()
+          && changed().hasOnly(['ratingSum', 'ratingCount'])
+          && request.resource.data.ratingCount == resource.data.ratingCount + 1
+          && request.resource.data.ratingSum >= resource.data.ratingSum + 1
+          && request.resource.data.ratingSum <= resource.data.ratingSum + 5)
+        // an admin approves, rejects or suspends a driver
+        || (isAdmin() && changed().hasOnly(['drvStatus', 'online', 'banned']))
+      );
+    }
+
+    // ---------- private details (phone, email, saved places) ----------
+    match /priv/{userId} {
+      allow read: if signedIn() && (userId == uid() || isAdmin());
+      allow write: if signedIn() && userId == uid();
+    }
+
+    // ---------- rides ----------
+    match /rides/{rid} {
+      function riderUpdate() {
+        return resource.data.riderId == uid() && (
+          (changed().hasOnly(['status', 'cancelledBy', 'updatedAt'])
+            && request.resource.data.status == 'cancelled'
+            && resource.data.status in ['requested', 'accepted', 'arrived'])
+          || (resource.data.status == 'requested'
+            && request.resource.data.status == 'accepted'
+            && changed().hasOnly(['status', 'driverId', 'driverInfo', 'price', 'riderPhone', 'updatedAt'])
+            && exists(/databases/$(database)/documents/rides/$(rid)/bids/$(request.resource.data.driverId))
+            && get(/databases/$(database)/documents/rides/$(rid)/bids/$(request.resource.data.driverId)).data.price == request.resource.data.price)
+          || (resource.data.status == 'requested'
+            && changed().hasOnly(['offer', 'updatedAt'])
+            && request.resource.data.offer > resource.data.offer)
+          || (resource.data.status == 'completed'
+            && changed().hasOnly(['rRate', 'rNote', 'updatedAt']))
+        );
+      }
+      function driverUpdate() {
+        return resource.data.driverId == uid() && (
+          changed().hasOnly(['driverLoc', 'updatedAt'])
+          || (resource.data.status == 'accepted'
+            && request.resource.data.status == 'arrived'
+            && changed().hasOnly(['status', 'updatedAt']))
+          || (resource.data.status == 'arrived'
+            && request.resource.data.status == 'ongoing'
+            && changed().hasOnly(['status', 'codeTry', 'updatedAt'])
+            && request.resource.data.codeTry == get(/databases/$(database)/documents/rides/$(rid)/secret/code).data.v)
+          || (resource.data.status == 'ongoing'
+            && request.resource.data.status == 'completed'
+            && changed().hasOnly(['status', 'finalPrice', 'fee', 'updatedAt'])
+            && request.resource.data.finalPrice == resource.data.price)
+          || (resource.data.status in ['accepted', 'arrived']
+            && request.resource.data.status == 'cancelled'
+            && changed().hasOnly(['status', 'cancelledBy', 'updatedAt']))
+          || (resource.data.status == 'completed'
+            && changed().hasOnly(['dRate', 'updatedAt']))
+        );
+      }
+
+      allow read: if signedIn() && (
+        resource.data.status == 'requested'
+        || resource.data.riderId == uid()
+        || resource.data.driverId == uid()
+        || isAdmin());
+      allow create: if signedIn()
+        && !me().get('banned', false)
+        && request.resource.data.riderId == uid()
+        && request.resource.data.status == 'requested'
+        && request.resource.data.driverId == null
+        && request.resource.data.offer is number
+        && request.resource.data.offer > 0
+        && request.resource.data.offer < 1000000;
+      allow update: if signedIn() && (riderUpdate() || driverUpdate());
+
+      // the 4-digit start code: only the rider can read it, the driver must type it in
+      match /secret/{docId} {
+        allow create: if signedIn()
+          && getAfter(/databases/$(database)/documents/rides/$(rid)).data.riderId == uid();
+        allow read: if signedIn()
+          && get(/databases/$(database)/documents/rides/$(rid)).data.riderId == uid();
+      }
+
+      // driver offers
+      match /bids/{bidId} {
+        allow read: if signedIn() && (bidId == uid()
+          || get(/databases/$(database)/documents/rides/$(rid)).data.riderId == uid());
+        allow create, update: if signedIn() && bidId == uid()
+          && request.resource.data.driverId == uid()
+          && me().drvStatus == 'approved'
+          && !me().get('banned', false)
+          && get(/databases/$(database)/documents/rides/$(rid)).data.status == 'requested'
+          && request.resource.data.price is number
+          && request.resource.data.price > 0;
+        allow delete: if signedIn() && bidId == uid();
+      }
+
+      // chat
+      match /msgs/{msgId} {
+        allow read: if signedIn() && (
+          get(/databases/$(database)/documents/rides/$(rid)).data.riderId == uid()
+          || get(/databases/$(database)/documents/rides/$(rid)).data.driverId == uid());
+        allow create: if signedIn()
+          && request.resource.data.from == uid()
+          && request.resource.data.text is string
+          && request.resource.data.text.size() <= 500
+          && (get(/databases/$(database)/documents/rides/$(rid)).data.riderId == uid()
+              || get(/databases/$(database)/documents/rides/$(rid)).data.driverId == uid());
+      }
+    }
+
+    // ---------- safety alerts ----------
+    match /sos/{id} {
+      allow create: if signedIn() && request.resource.data.uid == uid();
+      allow read: if isAdmin();
+      allow update: if isAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['resolved']);
+    }
+
+    // ---------- pricing settings (admin edits, everyone reads) ----------
+    match /config/{docId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+  }
+}
