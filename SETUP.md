@@ -15,7 +15,6 @@ Kabu is a live ride-hailing app: riders name a price, nearby drivers send offers
 3. Add **.github/workflows/apk.yml**: Add file > Create new file, type the name with the slashes, paste the text of `apk.yml.txt`, commit.
 4. Open `docs/config.js`, press the pencil, paste your Firebase values between the quotes, commit.
 5. **Settings > Pages > Build and deployment > Deploy from a branch > main, folder /docs > Save.** After about two minutes your app is live at `https://YOURNAME.github.io/REPO/`.
-6. In Firebase: **Authentication > Settings > Authorized domains > Add domain** > `YOURNAME.github.io`.
 
 ## 3. Android app
 The Actions tab builds the APK on its own. Open **Releases**, download `kabu.apk`, install it. The APK just opens your website, so changes to `docs/` reach every phone straight away; you only rebuild the APK if you change the `app/` folder. People can also open the web address in Chrome and use Add to Home screen.
