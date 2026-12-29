@@ -15,6 +15,9 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.JavascriptInterface;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
     private WebView web;
@@ -22,6 +25,35 @@ public class MainActivity extends Activity {
     private GeolocationPermissions.Callback geoCallback;
     private String geoOrigin;
     private static final int REQ_LOC = 77;
+    private String saveTxt = "";
+
+    public class Bridge {
+        @JavascriptInterface
+        public void saveFile(final String name, final String text) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    saveTxt = text;
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("text/html");
+                    i.putExtra(Intent.EXTRA_TITLE, name);
+                    startActivityForResult(i, 8);
+                }
+            });
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent d) {
+        super.onActivityResult(req, res, d);
+        if (req == 8 && res == RESULT_OK && d != null && d.getData() != null) {
+            try {
+                OutputStream o = getContentResolver().openOutputStream(d.getData());
+                o.write(saveTxt.getBytes(StandardCharsets.UTF_8));
+                o.close();
+            } catch (Exception e) { }
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -35,6 +67,7 @@ public class MainActivity extends Activity {
         web.setBackgroundColor(0xFF111317);
         setContentView(web);
 
+        web.addJavascriptInterface(new Bridge(), "AndroidApp");
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
